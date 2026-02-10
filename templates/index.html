@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dynamic Video Cropper</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background: #1e1e1e;
+            color: #e0e0e0;
+            margin: 0;
+            padding: 20px;
+        }
+
+        #main-ui {
+            display: flex;
+            gap: 20px;
+            width: 100%;
+            max-width: 1200px;
+            justify-content: center;
+        }
+
+        #container {
+            position: relative;
+            display: inline-block;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
+            background: #000;
+        }
+
+        video {
+            display: block;
+            max-width: 800px;
+            max-height: 600px;
+        }
+
+        #crop-box {
+            position: absolute;
+            border: 2px solid #00ff00;
+            box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.5);
+            /* Dim outside */
+            cursor: move;
+            display: none;
+            /* Hidden until video loads */
+            box-sizing: border-box;
+        }
+
+        /* Resize Handles */
+        .handle {
+            position: absolute;
+            width: 10px;
+            height: 10px;
+            background: #00ff00;
+            border: 1px solid #000;
+        }
+
+        .nw {
+            top: -5px;
+            left: -5px;
+            cursor: nw-resize;
+        }
+
+        .ne {
+            top: -5px;
+            right: -5px;
+            cursor: ne-resize;
+        }
+
+        .sw {
+            bottom: -5px;
+            left: -5px;
+            cursor: sw-resize;
+        }
+
+        .se {
+            bottom: -5px;
+            right: -5px;
+            cursor: se-resize;
+        }
+
+        #sidebar {
+            width: 300px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .panel {
+            background: #2d2d2d;
+            padding: 15px;
+            border-radius: 8px;
+        }
+
+        button {
+            background: #007acc;
+            color: white;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+            width: 100%;
+            margin-bottom: 5px;
+        }
+
+        button:hover {
+            background: #005f9e;
+        }
+
+        button:disabled {
+            background: #555;
+            cursor: not-allowed;
+        }
+
+        input[type="number"] {
+            width: 60px;
+            background: #444;
+            border: 1px solid #555;
+            color: white;
+            padding: 4px;
+        }
+
+        #keyframeList {
+            max-height: 300px;
+            overflow-y: auto;
+            margin-top: 10px;
+        }
+
+        .keyframe-item {
+            background: #3a3a3a;
+            padding: 8px;
+            margin-bottom: 5px;
+            border-radius: 4px;
+            font-size: 0.9em;
+            display: flex;
+            justify-content: space-between;
+        }
+
+        .timestamp {
+            color: #00ff00;
+            font-weight: bold;
+        }
+    </style>
+</head>
+
+<body>
+    <h1>Dynamic Video Cropper</h1>
+
+    <div id="main-ui">
+        <div id="video-section">
+            <div id="container">
+                <video id="video" controls></video>
+                <div id="crop-box">
+                    <div class="handle nw"></div>
+                    <div class="handle ne"></div>
+                    <div class="handle sw"></div>
+                    <div class="handle se"></div>
+                </div>
+            </div>
+            <div style="margin-top: 10px; display: flex; gap: 10px; align-items: center;">
+                <label>Playback Speed:</label>
+                <select id="speedParams" onchange="document.getElementById('video').playbackRate = this.value">
+                    <option value="0.25">0.25x</option>
+                    <option value="0.5">0.5x</option>
+                    <option value="1.0" selected>1.0x</option>
+                    <option value="1.5">1.5x</option>
+                    <option value="2.0">2.0x</option>
+                </select>
+            </div>
+        </div>
+
+        <div id="sidebar">
+            <div class="panel">
+                <h3>1. Upload</h3>
+                <input type="file" id="fileInput" accept="video/mp4,video/webm" style="width: 100%">
+            </div>
+
+            <div class="panel">
+                <h3>2. Crop Settings</h3>
+                <div>X: <input type="number" id="valX" readonly> W: <input type="number" id="valW" readonly></div>
+                <div>Y: <input type="number" id="valY" readonly> H: <input type="number" id="valH" readonly></div>
+                <div style="margin-top: 10px; font-size: 0.8em; color: #aaa;">Coordinates separate from video
+                    resolution. Will be mapped on process.</div>
+            </div>
+
+            <div class="panel">
+                <h3>3. Keyframes</h3>
+                <button id="addKeyframeBtn">Add Keyframe at Current Time</button>
+                <div id="keyframeList"></div>
+            </div>
+
+            <div class="panel">
+                <h3>4. Process</h3>
+                <button id="processBtn">Generate Video</button>
+                <div id="status" style="margin-top: 10px;"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const video = document.getElementById('video');
+        const container = document.getElementById('container');
+        const cropBox = document.getElementById('crop-box');
+        const fileInput = document.getElementById('fileInput');
+        const keyframeList = document.getElementById('keyframeList');
+        const valX = document.getElementById('valX');
+        const valY = document.getElementById('valY');
+        const valW = document.getElementById('valW');
+        const valH = document.getElementById('valH');
+
+        let keyframes = [];
+        let uploadedFilename = null;
+
+        // --- File Handling ---
+        fileInput.addEventListener('change', async function (e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            // Direct play for responsiveness
+            const url = URL.createObjectURL(file);
+            video.src = url;
+            cropBox.style.display = 'block';
+
+            // Set initial crop box size (e.g. 16:9 ratio relative to container)
+            // Wait for metadata to know container size
+            video.onloadedmetadata = () => {
+                // Default 50% width centered
+                const startW = video.offsetWidth * 0.5;
+                const startH = startW * (9 / 16);
+                updateBox(
+                    (video.offsetWidth - startW) / 2,
+                    (video.offsetHeight - startH) / 2,
+                    startW,
+                    startH
+                );
+            };
+
+            // Upload in background
+            const formData = new FormData();
+            formData.append('file', file);
+
+            document.getElementById('status').innerText = "Uploading...";
+            try {
+                const response = await fetch('/upload', { method: 'POST', body: formData });
+                const data = await response.json();
+                uploadedFilename = data.filename;
+                document.getElementById('status').innerText = "Upload Complete.";
+            } catch (err) {
+                console.error(err);
+                document.getElementById('status').innerText = "Upload Failed.";
+            }
+        });
+
+        // --- Drag and Resize Logic ---
+        let isDragging = false;
+        let isResizing = false;
+        let resizeHandle = null;
+        let startX, startY, startLeft, startTop, startWidth, startHeight;
+
+        function updateBox(x, y, w, h) {
+            cropBox.style.left = x + 'px';
+            cropBox.style.top = y + 'px';
+            cropBox.style.width = w + 'px';
+            cropBox.style.height = h + 'px';
+            updateInputs();
+        }
+
+        function updateInputs() {
+            valX.value = Math.round(cropBox.offsetLeft);
+            valY.value = Math.round(cropBox.offsetTop);
+            valW.value = Math.round(cropBox.offsetWidth);
+            valH.value = Math.round(cropBox.offsetHeight);
+        }
+
+        cropBox.addEventListener('mousedown', (e) => {
+            if (e.target.classList.contains('handle')) {
+                isResizing = true;
+                resizeHandle = e.target;
+                startX = e.clientX;
+                startY = e.clientY;
+                startLeft = cropBox.offsetLeft;
+                startTop = cropBox.offsetTop;
+                startWidth = cropBox.offsetWidth;
+                startHeight = cropBox.offsetHeight;
+                e.stopPropagation();
+            } else {
+                isDragging = true;
+                startX = e.clientX;
+                startY = e.clientY;
+                startLeft = cropBox.offsetLeft;
+                startTop = cropBox.offsetTop;
+            }
+        });
+
+        document.addEventListener('mousemove', (e) => {
+            if (isDragging) {
+                let dx = e.clientX - startX;
+                let dy = e.clientY - startY;
+
+                let newLeft = Math.max(0, Math.min(container.offsetWidth - cropBox.offsetWidth, startLeft + dx));
+                let newTop = Math.max(0, Math.min(container.offsetHeight - cropBox.offsetHeight, startTop + dy));
+
+                cropBox.style.left = newLeft + 'px';
+                cropBox.style.top = newTop + 'px';
+                updateInputs();
+            } else if (isResizing) {
+                let dx = e.clientX - startX;
+                let dy = e.clientY - startY;
+
+                if (resizeHandle.classList.contains('se')) {
+                    cropBox.style.width = startWidth + dx + 'px';
+                    cropBox.style.height = startHeight + dy + 'px';
+                } else if (resizeHandle.classList.contains('sw')) {
+                    cropBox.style.width = startWidth - dx + 'px';
+                    cropBox.style.left = startLeft + dx + 'px';
+                    cropBox.style.height = startHeight + dy + 'px';
+                }
+                // Add other handles logic if needed, simplify for prototype
+                updateInputs();
+            }
+        });
+
+        document.addEventListener('mouseup', () => {
+            isDragging = false;
+            isResizing = false;
+        });
+
+        // --- Keyframe Logic ---
+        document.getElementById('addKeyframeBtn').addEventListener('click', () => {
+            const t = video.currentTime;
+
+            // Map Screen Coords -> Video Coords
+            const scaleX = video.videoWidth / video.offsetWidth;
+            const scaleY = video.videoHeight / video.offsetHeight;
+
+            const frame = {
+                t: t,
+                x: Math.round(cropBox.offsetLeft * scaleX),
+                y: Math.round(cropBox.offsetTop * scaleY),
+                w: Math.round(cropBox.offsetWidth * scaleX),
+                h: Math.round(cropBox.offsetHeight * scaleY)
+            };
+
+            // Remove existing keyframe near this time (optional)
+            keyframes.push(frame);
+            keyframes.sort((a, b) => a.t - b.t);
+            renderKeyframes();
+        });
+
+        function renderKeyframes() {
+            keyframeList.innerHTML = '';
+            keyframes.forEach((kf, index) => {
+                const div = document.createElement('div');
+                div.className = 'keyframe-item';
+                div.innerHTML = `
+                    <span class="timestamp">${kf.t.toFixed(2)}s</span>
+                    <span>x:${kf.x} y:${kf.y} ${kf.w}x${kf.h}</span>
+                    <button style="width:auto; padding: 2px 5px; font-size:0.8em; margin:0;" onclick="removeKeyframe(${index})">X</button>
+                `;
+                div.onclick = () => {
+                    video.currentTime = kf.t;
+                    // TODO: Move box to this position (inverse map)
+                };
+                keyframeList.appendChild(div);
+            });
+        }
+
+        window.removeKeyframe = (index) => {
+            keyframes.splice(index, 1);
+            renderKeyframes();
+        };
+
+        // --- Process Logic ---
+        document.getElementById('processBtn').addEventListener('click', async () => {
+            if (!uploadedFilename) {
+                alert("Please wait for upload to complete.");
+                return;
+            }
+            if (keyframes.length < 2) {
+                alert("Need at least 2 keyframes.");
+                return;
+            }
+
+            document.getElementById('status').innerText = "Processing... (Check Server Logs)";
+            const payload = {
+                filename: uploadedFilename,
+                keyframes: keyframes
+            };
+
+            try {
+                const res = await fetch('/process', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                document.getElementById('status').innerText = "Result: " + JSON.stringify(data);
+            } catch (e) {
+                console.error(e);
+                document.getElementById('status').innerText = "Error requesting process.";
+            }
+
+        });
+
+    </script>
+</body>
+
+</html>
